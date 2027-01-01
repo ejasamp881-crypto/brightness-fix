@@ -1,0 +1,107 @@
+name: Build Brightness
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ambil SDK AML
+        run: |
+          git clone https://github.com/RusJJ/AndroidModLoader aml
+          git -C aml checkout 69451dcf99c00b25a666e40cebf990551bb6d145
+
+      - name: Tulis kode plugin
+        run: |
+          cat > aml/plugin.cpp <<'CPP'
+          #include <mod/amlmod.h>
+          #include <mod/logger.h>
+          #include <stdio.h>
+          #include <sys/stat.h>
+          #include <string>
+
+          MYMOD(net.sgs.brightness, SGS Brightness Fix, 1.0, SugusHytam)
+
+          static float skin = 1.0f, veh = 1.0f;
+          static float pengali = 1.0f; // aktif hanya saat karakter/kendaraan digambar
+
+          static void (*LampuOrig)(float) = NULL;
+          static void Lampu(float m) { LampuOrig(m * pengali); }
+
+          static bool (*PedOrig)(void*) = NULL;
+          static bool Ped(void* ped)
+          {
+              pengali = skin;
+              bool r = PedOrig(ped);
+              pengali = 1.0f;
+              return r;
+          }
+          static bool (*VehOrig)(void*) = NULL;
+          static bool Veh(void* kendaraan)
+          {
+              pengali = veh;
+              bool r = VehOrig(kendaraan);
+              pengali = 1.0f;
+              return r;
+          }
+
+          static float Batas(float v) { return v < 0.1f ? 0.1f : v > 3.0f ? 3.0f : v; }
+
+          static void BacaConfig()
+          {
+              // folder "configs" sejajar dengan "files"
+              std::string dir = aml->GetAndroidDataPath();
+              while(!dir.empty() && dir.back() == '/') dir.pop_back();
+              dir = dir.substr(0, dir.rfind('/')) + "/configs";
+              mkdir(dir.c_str(), 0777);
+              std::string path = dir + "/SGSbrightness.ini";
+              FILE* f = fopen(path.c_str(), "r");
+              if(!f)
+              {
+                  if((f = fopen(path.c_str(), "w")))
+                  {
+                      fputs("CREDIT = @SugusHytam\nVERSION = 1.0\nPLATFORM = x32\n"
+                            "SALURAN =https://whatsapp.com/channel/0029VbDb9Yl6LwHckiSc662M\n"
+                            "DISCORD = coming soon!!\n__________________________________\n"
+                            "SKIN : 1.0\nVEH : 1.0\n", f);
+                      fclose(f);
+                  }
+                  return;
+              }
+              char line[160];
+              while(fgets(line, sizeof(line), f))
+              {
+                  sscanf(line, "SKIN : %f", &skin);
+                  sscanf(line, "VEH : %f", &veh);
+              }
+              fclose(f);
+              skin = Batas(skin); veh = Batas(veh);
+          }
+
+          ON_MOD_LOAD()
+          {
+              logger->SetTag("SGSBrightness");
+              BacaConfig();
+              void* game = aml->GetLibHandle("libGTASA.so");
+              if(!game) return;
+              uintptr_t lampu = aml->GetSym(game, "_Z36SetLightColoursForPedsCarsAndObjectsf");
+              uintptr_t p = aml->GetSym(game, "_ZN4CPed13SetupLightingEv");
+              uintptr_t v = aml->GetSym(game, "_ZN8CVehicle13SetupLightingEv");
+              if(!lampu || !p || !v) { logger->Error("Fungsi game tidak ketemu"); return; }
+              aml->Hook((void*)lampu, (void*)Lampu, (void**)&LampuOrig);
+              aml->Hook((void*)p, (void*)Ped, (void**)&PedOrig);
+              aml->Hook((void*)v, (void*)Veh, (void**)&VehOrig);
+              logger->Info("SGS Brightness aktif: skin %.2f veh %.2f", skin, veh);
+          }
+          CPP
+
+      - name: Compile 32-bit
+        run: |
+          cd aml
+          CXX=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang++
+          $CXX -shared -fPIC -O2 -std=c++17 -mfloat-abi=softfp -static-libstdc++ -I. \
+            plugin.cpp mod/logger.cpp -llog -ldl -o libSGSBrightness.so
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SGSBrightness
+          path: aml/libSGSBrightness.so
